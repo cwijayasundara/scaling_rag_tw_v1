@@ -37,6 +37,7 @@ def ingest_docs(
     for tmp_dir in tmp_dirs:
         _remove_dir(tmp_dir)
 
+    tmp_parsed_dir.mkdir(parents=True, exist_ok=True)
     tmp_sqlite_path = tmp_sqlite_dir / "filingrag.db"
     store = FilingStore(tmp_sqlite_path)
     store.initialize()
@@ -88,6 +89,13 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 def _replace_final_dirs(staged_dirs: dict[Path, Path]) -> None:
+    missing_staged_dirs = [
+        staged_dir for staged_dir in staged_dirs.values() if not staged_dir.is_dir()
+    ]
+    if missing_staged_dirs:
+        missing = ", ".join(str(path) for path in missing_staged_dirs)
+        raise FileNotFoundError(f"Missing staged ingest directories: {missing}")
+
     for final_dir in staged_dirs:
         _remove_dir(final_dir)
     for final_dir, staged_dir in staged_dirs.items():

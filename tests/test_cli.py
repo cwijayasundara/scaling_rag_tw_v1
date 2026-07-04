@@ -101,6 +101,28 @@ def test_ingest_failure_preserves_final_outputs_and_removes_staging(tmp_path):
     assert not (settings.rag_dir / ".tmp-sqlite").exists()
 
 
+def test_ingest_empty_docs_replaces_outputs_without_missing_dirs(tmp_path):
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+
+    settings = Settings(workspace=tmp_path)
+    settings.ensure_dirs()
+    (settings.parsed_dir / "keep.txt").write_text("parsed sentinel", encoding="utf-8")
+    (settings.indexes_dir / "vectors.npy").write_text("index sentinel", encoding="utf-8")
+    settings.sqlite_path.write_text("sqlite sentinel", encoding="utf-8")
+
+    result = ingest_docs(docs_dir, settings, index_factory=FakeIndexes)
+
+    assert result.document_count == 0
+    assert result.chunk_count == 0
+    assert settings.parsed_dir.exists()
+    assert (settings.indexes_dir / "vectors.npy").exists()
+    assert settings.sqlite_path.exists()
+    assert not (settings.rag_dir / ".tmp-parsed").exists()
+    assert not (settings.rag_dir / ".tmp-indexes").exists()
+    assert not (settings.rag_dir / ".tmp-sqlite").exists()
+
+
 class FakeIndexes:
     def __init__(self, index_dir):
         self.index_dir = Path(index_dir)
