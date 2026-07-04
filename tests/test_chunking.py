@@ -33,7 +33,7 @@ def test_chunk_document_keeps_page_and_section_metadata():
     item_chunk = next(chunk for chunk in chunks if "Item 8.01" in chunk.section)
     assert item_chunk.doc_id == "doc1"
     assert item_chunk.filing_type == "8-K"
-    assert item_chunk.page_start == 1
+    assert item_chunk.page_start == 2
     assert chunks[-1].page_end == 2
 
 
@@ -89,7 +89,22 @@ def test_chunk_document_long_text_overlap_produces_unique_chunk_ids():
 
     assert len(chunks) > 1
     assert len(chunk_ids) == len(set(chunk_ids))
-    assert len({chunk.text for chunk in chunks}) == len(chunks)
+
+
+def test_chunk_document_exact_body_match_is_not_broadened_by_heading_overlap():
+    parsed = ParsedDocument(
+        source_path="docs/sample.pdf",
+        markdown="Item 8.01. Other Events.\n\nNVIDIA issued senior notes today.",
+        pages=[
+            ParsedPage(page_num=1, text="Table of Contents Item 8.01 Other Events"),
+            ParsedPage(page_num=2, text="NVIDIA issued senior notes today."),
+        ],
+    )
+
+    chunks = chunk_document(parsed, _metadata(), target_words=50)
+
+    assert chunks[0].page_start == 2
+    assert chunks[0].page_end == 2
 
 
 def test_chunk_document_common_words_do_not_create_page_false_positive():

@@ -50,6 +50,27 @@ def test_extract_metadata_from_8k_report_and_explicit_filed_date(tmp_path: Path)
     assert metadata.filing_date == "2026-06-18"
 
 
+def test_extract_metadata_ticker_ignores_cover_table_headers():
+    parsed = ParsedDocument(
+        source_path="docs/nvidia-10q.pdf",
+        markdown=(
+            "FORM 10-Q\n"
+            "NVIDIA CORPORATION\n"
+            "Title of each class\n"
+            "Trading Symbol(s)\n"
+            "Name of each exchange on which registered\n"
+            "Common Stock, $0.001 par value\n"
+            "NVDA\n"
+            "The Nasdaq Global Select Market\n"
+        ),
+        pages=[ParsedPage(page_num=1, text="Trading Symbol(s) Name NVDA")],
+    )
+
+    metadata = extract_metadata(parsed)
+
+    assert metadata.ticker == "NVDA"
+
+
 def test_extract_metadata_unknown_fallbacks_are_unknown_or_none():
     parsed = ParsedDocument(
         source_path="docs/unknown.pdf",

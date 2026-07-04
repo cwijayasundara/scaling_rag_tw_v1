@@ -187,16 +187,16 @@ def _make_chunk(
 
 def _estimate_page_range(parsed: ParsedDocument, chunk_text: str) -> tuple[int, int]:
     exact_matches = _exact_page_matches(parsed, chunk_text)
+    if exact_matches:
+        return min(exact_matches), max(exact_matches)
 
     chunk_words = _distinctive_words(chunk_text)
     if not chunk_words:
-        if exact_matches:
-            return min(exact_matches), max(exact_matches)
         if parsed.pages:
             return parsed.pages[0].page_num, parsed.pages[-1].page_num
         return 1, 1
 
-    matched_pages: set[int] = set(exact_matches)
+    matched_pages: set[int] = set()
     for page in parsed.pages:
         page_words = _distinctive_words(page.text)
         if not page_words:
@@ -231,9 +231,21 @@ def _meaningful_snippets(text: str) -> list[str]:
         normalized = _normalize_space(candidate.strip(" ."))
         if len(normalized) < 12:
             continue
-        if _distinctive_words(normalized):
+        if _is_section_heading_snippet(normalized):
+            continue
+        if len(_distinctive_words(normalized)) >= 3:
             snippets.append(normalized)
     return snippets
+
+
+def _is_section_heading_snippet(text: str) -> bool:
+    return bool(
+        re.fullmatch(
+            r"item\s+\d+[a-z]?(?:\.\d+)?\.?(?:\s+[a-z][a-z0-9.-]*){0,4}",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _normalize_space(text: str) -> str:

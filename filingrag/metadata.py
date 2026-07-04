@@ -11,6 +11,24 @@ from filingrag.models import FilingMetadata, ParsedDocument
 _DATE_PATTERN = re.compile(r"\b([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})\b")
 _ISO_DATE_PATTERN = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SAFE_ID_PATTERN = re.compile(r"[^a-zA-Z0-9._-]+")
+_TICKER_HEADER_WORDS = {
+    "CLASS",
+    "COMMON",
+    "EACH",
+    "EXCHANGE",
+    "MARKET",
+    "NAME",
+    "NASDAQ",
+    "PAR",
+    "REGISTERED",
+    "SELECT",
+    "STOCK",
+    "SYMBOL",
+    "TITLE",
+    "TRADING",
+    "VALUE",
+    "WHICH",
+}
 
 
 def extract_metadata(parsed: ParsedDocument) -> FilingMetadata:
@@ -64,16 +82,25 @@ def _extract_company(text: str) -> str:
 
 
 def _extract_ticker(text: str) -> str | None:
-    trading_symbol = re.search(
-        r"Trading\s+Symbol\(s\).*?(?P<ticker>\b[A-Z]{1,5}\b)",
-        text,
-        re.IGNORECASE | re.DOTALL,
-    )
-    if trading_symbol:
-        return trading_symbol.group("ticker").upper()
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if re.search(r"\bTrading\s+Symbol\(s\)\b", line, re.IGNORECASE):
+            for candidate_line in lines[index + 1 : index + 7]:
+                for token in re.findall(r"\b[A-Z][A-Z0-9.]{0,5}\b", candidate_line):
+                    ticker = token.rstrip(".").upper()
+                    if _is_ticker_candidate(ticker):
+                        return ticker
     if re.search(r"\bNVDA\b", text):
         return "NVDA"
     return None
+
+
+def _is_ticker_candidate(token: str) -> bool:
+    return (
+        1 <= len(token) <= 5
+        and token not in _TICKER_HEADER_WORDS
+        and bool(re.search(r"[A-Z]", token))
+    )
 
 
 def _extract_period_end(text: str, filing_type: str) -> str | None:
