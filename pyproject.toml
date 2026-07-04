@@ -27,6 +27,7 @@ filingrag = "filingrag.cli:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
     "live: tests that call external LLM providers or parse real PDFs",
 ]
