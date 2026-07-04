@@ -32,7 +32,7 @@ def ask(
     model: str = "fireworks",
     local: bool = False,
     headroom: bool = False,
-    no_workflow: bool = False,
+    no_workflow: bool = typer.Option(False, "--no-workflow"),
 ) -> None:
     """Ask a question against ingested filings."""
     settings = Settings()

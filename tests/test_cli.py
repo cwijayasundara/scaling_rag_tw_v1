@@ -4,7 +4,9 @@ from typer.testing import CliRunner
 
 import filingrag.cli as cli
 from filingrag.cli import app
-from filingrag.ingest import IngestResult
+from filingrag.config import Settings
+from filingrag.ingest import IngestResult, ingest_docs
+from filingrag.models import ParsedDocument, ParsedPage
 
 
 def test_cli_help_runs():
@@ -29,6 +31,14 @@ def test_ask_without_indexes_tells_user_to_run_ingest(monkeypatch, tmp_path):
     assert "Run: uv run python -m filingrag.cli ingest docs" in result.output
 
 
+def test_ask_help_uses_single_no_workflow_flag():
+    result = CliRunner().invoke(app, ["ask", "--help"])
+
+    assert result.exit_code == 0
+    assert "--no-workflow" in result.output
+    assert "--no-no-workflow" not in result.output
+
+
 def test_ingest_accepts_positional_docs_path(monkeypatch, tmp_path):
     captured = {}
 
@@ -46,3 +56,55 @@ def test_ingest_accepts_positional_docs_path(monkeypatch, tmp_path):
     assert captured["path"] == Path("docs")
     assert captured["workspace"] == tmp_path
     assert "Ingested 1 document(s) into 2 chunk(s)." in result.output
+
+
+def test_ingest_failure_preserves_final_outputs_and_removes_staging(tmp_path):
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    first_pdf = docs_dir / "a.pdf"
+    second_pdf = docs_dir / "b.pdf"
+    first_pdf.write_bytes(b"%PDF-1.4 first")
+    second_pdf.write_bytes(b"%PDF-1.4 second")
+
+    settings = Settings(workspace=tmp_path)
+    settings.ensure_dirs()
+    (settings.parsed_dir / "keep.txt").write_text("parsed sentinel", encoding="utf-8")
+    (settings.indexes_dir / "vectors.npy").write_text("index sentinel", encoding="utf-8")
+    (settings.sqlite_path).write_text("sqlite sentinel", encoding="utf-8")
+
+    def parser(path):
+        if path == second_pdf:
+            raise RuntimeError("parse failed")
+        return ParsedDocument(
+            source_path=path,
+            markdown="FORM 8-K\nNVIDIA CORPORATION\nfiled on 2026-01-01\nItem 1.01\nIssued notes.",
+            pages=(
+                ParsedPage(
+                    page_num=1,
+                    text="FORM 8-K NVIDIA CORPORATION filed on 2026-01-01 Issued notes.",
+                ),
+            ),
+        )
+
+    try:
+        ingest_docs(docs_dir, settings, parser=parser, index_factory=FakeIndexes)
+    except RuntimeError as exc:
+        assert str(exc) == "parse failed"
+    else:
+        raise AssertionError("ingest_docs should have raised")
+
+    assert (settings.parsed_dir / "keep.txt").read_text(encoding="utf-8") == "parsed sentinel"
+    assert (settings.indexes_dir / "vectors.npy").read_text(encoding="utf-8") == "index sentinel"
+    assert settings.sqlite_path.read_text(encoding="utf-8") == "sqlite sentinel"
+    assert not (settings.rag_dir / ".tmp-parsed").exists()
+    assert not (settings.rag_dir / ".tmp-indexes").exists()
+    assert not (settings.rag_dir / ".tmp-sqlite").exists()
+
+
+class FakeIndexes:
+    def __init__(self, index_dir):
+        self.index_dir = Path(index_dir)
+
+    def build(self, chunks):
+        self.index_dir.mkdir(parents=True, exist_ok=True)
+        (self.index_dir / "vectors.npy").write_text("fake vectors", encoding="utf-8")
