@@ -22,6 +22,8 @@ class HybridRetriever:
         top_k: int = 10,
         dense_weight: float = 0.7,
     ) -> list[RetrievalHit]:
+        self._validate_top_k(top_k)
+        dense_weight = self._validate_dense_weight(dense_weight)
         if top_k <= 0:
             return []
         self.indexes.ensure_loaded()
@@ -37,7 +39,6 @@ class HybridRetriever:
         lexical_scores = self._bm25_scores(query_tokens, filtered_indices)
         dense_norm = self._normalize(dense_scores)
         lexical_norm = self._normalize(lexical_scores)
-        dense_weight = min(max(float(dense_weight), 0.0), 1.0)
 
         hits: list[RetrievalHit] = []
         for position, index in enumerate(filtered_indices):
@@ -61,8 +62,22 @@ class HybridRetriever:
         hits.sort(key=lambda hit: hit.hybrid_score, reverse=True)
         return [hit for hit in hits[:top_k] if hit.hybrid_score > 0]
 
+    @staticmethod
+    def _validate_top_k(top_k: int) -> None:
+        if isinstance(top_k, bool) or not isinstance(top_k, int):
+            raise ValueError("top_k must be an integer")
+
+    @staticmethod
+    def _validate_dense_weight(dense_weight: float) -> float:
+        if isinstance(dense_weight, bool) or not isinstance(dense_weight, (int, float)):
+            raise ValueError("dense_weight must be a finite number between 0.0 and 1.0")
+        dense_weight = float(dense_weight)
+        if not math.isfinite(dense_weight) or not 0.0 <= dense_weight <= 1.0:
+            raise ValueError("dense_weight must be a finite number between 0.0 and 1.0")
+        return dense_weight
+
     def _filtered_indices(self, filters: dict | None) -> list[int]:
-        filters = filters or {}
+        filters = {key: value for key, value in (filters or {}).items() if value is not None}
         unsupported = set(filters) - FILTER_FIELDS
         if unsupported:
             raise ValueError(f"Unsupported retrieval filter: {sorted(unsupported)[0]}")
