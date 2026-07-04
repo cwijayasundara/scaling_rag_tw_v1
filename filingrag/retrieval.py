@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+import numpy as np
+
+from filingrag.indexing import LocalIndexes, tokenize
+from filingrag.models import Chunk, RetrievalHit
+
+FILTER_FIELDS = {"doc_id", "filing_type", "ticker", "company", "section"}
+
+
+class HybridRetriever:
+    def __init__(self, indexes: LocalIndexes) -> None:
+        self.indexes = indexes
+
+    def search(
+        self,
+        query: str,
+        filters: dict | None = None,
+        top_k: int = 10,
+        dense_weight: float = 0.7,
+    ) -> list[RetrievalHit]:
+        if top_k <= 0:
+            return []
+        self.indexes.ensure_loaded()
+        if not self.indexes.chunks:
+            return []
+
+        filtered_indices = self._filtered_indices(filters)
+        if not filtered_indices:
+            return []
+
+        query_tokens = tokenize(query)
+        dense_scores = self._dense_scores(query, filtered_indices)
+        lexical_scores = self._bm25_scores(query_tokens, filtered_indices)
+        dense_norm = self._normalize(dense_scores)
+        lexical_norm = self._normalize(lexical_scores)
+        dense_weight = min(max(float(dense_weight), 0.0), 1.0)
+
+        hits: list[RetrievalHit] = []
+        for position, index in enumerate(filtered_indices):
+            chunk = self.indexes.chunks[index]
+            boost = self._boost(query, query_tokens, chunk)
+            hybrid_score = (
+                dense_weight * dense_norm[position]
+                + (1.0 - dense_weight) * lexical_norm[position]
+                + boost
+            )
+            hits.append(
+                RetrievalHit(
+                    chunk=chunk,
+                    dense_score=dense_norm[position],
+                    lexical_score=lexical_norm[position],
+                    hybrid_score=min(hybrid_score, 1.0),
+                    reason=self._reason(dense_norm[position], lexical_norm[position], boost),
+                )
+            )
+
+        hits.sort(key=lambda hit: hit.hybrid_score, reverse=True)
+        return [hit for hit in hits[:top_k] if hit.hybrid_score > 0]
+
+    def _filtered_indices(self, filters: dict | None) -> list[int]:
+        filters = filters or {}
+        unsupported = set(filters) - FILTER_FIELDS
+        if unsupported:
+            raise ValueError(f"Unsupported retrieval filter: {sorted(unsupported)[0]}")
+
+        indices: list[int] = []
+        for index, chunk in enumerate(self.indexes.chunks):
+            if all(getattr(chunk, key) == value for key, value in filters.items()):
+                indices.append(index)
+        return indices
+
+    def _dense_scores(self, query: str, indices: list[int]) -> list[float]:
+        vectors = self.indexes.vectors
+        if vectors is None or vectors.size == 0:
+            return [0.0 for _ in indices]
+        query_vector = self.indexes.embed_query(query)
+        if query_vector.size == 0 or query_vector.shape[0] != vectors.shape[1]:
+            return [0.0 for _ in indices]
+        scores = np.dot(vectors[indices], query_vector)
+        return [float(max(score, 0.0)) for score in scores]
+
+    def _bm25_scores(self, query_tokens: list[str], indices: list[int]) -> list[float]:
+        if not query_tokens:
+            return [0.0 for _ in indices]
+
+        corpus = [self.indexes.bm25_tokens[index] for index in indices]
+        doc_count = len(corpus)
+        avgdl = sum(len(tokens) for tokens in corpus) / doc_count if doc_count else 0.0
+        doc_freqs = Counter(token for token in set(query_tokens) for doc in corpus if token in doc)
+        k1 = 1.5
+        b = 0.75
+        scores: list[float] = []
+        for doc in corpus:
+            term_counts = Counter(doc)
+            doc_len = len(doc)
+            score = 0.0
+            for token in query_tokens:
+                frequency = term_counts[token]
+                if frequency == 0:
+                    continue
+                idf = math.log(1.0 + (doc_count - doc_freqs[token] + 0.5) / (doc_freqs[token] + 0.5))
+                denominator = frequency + k1 * (1.0 - b + b * (doc_len / avgdl if avgdl else 0.0))
+                score += idf * (frequency * (k1 + 1.0)) / denominator
+            scores.append(score)
+        return scores
+
+    @staticmethod
+    def _normalize(scores: list[float]) -> list[float]:
+        if not scores:
+            return []
+        max_score = max(scores)
+        min_score = min(scores)
+        if max_score <= 0:
+            return [0.0 for _ in scores]
+        if math.isclose(max_score, min_score):
+            return [1.0 if score > 0 else 0.0 for score in scores]
+        span = max_score - min_score
+        return [(score - min_score) / span for score in scores]
+
+    @staticmethod
+    def _boost(query: str, query_tokens: list[str], chunk: Chunk) -> float:
+        boost = 0.0
+        chunk_tokens = set(tokenize(chunk.text))
+        if query_tokens:
+            boost += 0.05 * (len(set(query_tokens) & chunk_tokens) / len(set(query_tokens)))
+
+        query_lower = query.lower()
+        if chunk.ticker and chunk.ticker.lower() in query_lower:
+            boost += 0.05
+        company_tokens = set(tokenize(chunk.company))
+        if company_tokens and company_tokens & set(query_tokens):
+            boost += 0.05
+        return min(boost, 0.15)
+
+    @staticmethod
+    def _reason(dense_score: float, lexical_score: float, boost: float) -> str:
+        reasons: list[str] = []
+        if dense_score > 0:
+            reasons.append("dense")
+        if lexical_score > 0:
+            reasons.append("lexical")
+        if boost > 0:
+            reasons.append("metadata")
+        return ", ".join(reasons) or "no score"
