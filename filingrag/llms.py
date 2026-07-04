@@ -46,8 +46,11 @@ def build_chat_model(settings: Any, provider: str, headroom: bool = False) -> An
 
         base_model = ChatOllama(model=settings.ollama_model, temperature=0)
 
-    if headroom and _headroom_available():
-        return _wrap_with_headroom(base_model)
+    try:
+        if headroom and _headroom_available():
+            return _wrap_with_headroom(base_model)
+    except Exception:
+        return base_model
     return base_model
 
 

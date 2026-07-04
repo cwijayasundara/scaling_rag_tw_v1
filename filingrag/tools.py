@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from importlib import import_module
 from typing import Any
 
 from filingrag.indexing import LocalIndexes
@@ -42,7 +43,10 @@ def build_retrieval_tools(settings: Any) -> list[Any]:
         }
         return json.dumps(payload, separators=(",", ":"))
 
-    return [_as_tool(search_filings)]
+    tools = [_as_tool(search_filings)]
+    if getattr(settings, "headroom_enabled", False):
+        return _wrap_tools_with_headroom(tools)
+    return tools
 
 
 def _parse_filters(filters_json: str) -> dict[str, Any]:
@@ -75,9 +79,35 @@ def _as_tool(func: Callable[..., str]) -> Any:
     )
 
 
+def _wrap_tools_with_headroom(tools: list[Any]) -> list[Any]:
+    for module_name in (
+        "headroom_ai.langchain",
+        "headroom.langchain",
+        "headroom_langchain",
+    ):
+        try:
+            module = import_module(module_name)
+        except Exception:
+            continue
+
+        for wrapper_name in ("wrap_tools_with_headroom", "wrap_tools"):
+            wrapper = getattr(module, wrapper_name, None)
+            if wrapper is None:
+                continue
+            try:
+                wrapped_tools = wrapper(tools)
+            except Exception:
+                return tools
+            try:
+                return list(wrapped_tools)
+            except Exception:
+                return tools
+    return tools
+
+
 def headroom_tools_available() -> bool:
     try:
-        import headroom_ai.langchain  # noqa: F401
-    except ImportError:
+        import_module("headroom_ai.langchain")
+    except Exception:
         return False
     return True
