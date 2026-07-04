@@ -41,10 +41,10 @@ class FilingMetadata:
     doc_id: str
     source_path: Path
     company: str
-    ticker: str
+    ticker: str | None
     filing_type: str
-    filing_date: str
-    period_end: str
+    filing_date: str | None
+    period_end: str | None
     page_count: int
     content_hash: str
 
@@ -56,9 +56,9 @@ class Chunk:
     source_path: Path
     filing_type: str
     company: str
-    ticker: str
-    filing_date: str
-    period_end: str
+    ticker: str | None
+    filing_date: str | None
+    period_end: str | None
     section: str
     page_start: int
     page_end: int

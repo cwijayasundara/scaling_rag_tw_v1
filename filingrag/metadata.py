@@ -9,6 +9,7 @@ from filingrag.models import FilingMetadata, ParsedDocument
 
 
 _DATE_PATTERN = re.compile(r"\b([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})\b")
+_ISO_DATE_PATTERN = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SAFE_ID_PATTERN = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
@@ -83,7 +84,7 @@ def _extract_period_end(text: str, filing_type: str) -> str | None:
             re.IGNORECASE,
         )
         if match:
-            return _iso_date(match.group("date"))
+            return _parse_date(match.group("date"))
 
     if filing_type == "8-K":
         match = re.search(
@@ -93,20 +94,17 @@ def _extract_period_end(text: str, filing_type: str) -> str | None:
             re.IGNORECASE,
         )
         if match:
-            return _iso_date(match.group("date"))
+            return _parse_date(match.group("date"))
 
     return None
 
 
 def _extract_filing_date(text: str, filing_type: str, period_end: str | None) -> str | None:
     if filing_type == "8-K":
-        signature_date = re.search(
-            r"(?:Date|Dated)\s*:?\s*(?P<date>[A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
-            text,
-            re.IGNORECASE,
-        )
-        if signature_date:
-            return _iso_date(signature_date.group("date"))
+        return _extract_explicit_filed_date(text)
+
+    if filing_type != "10-Q":
+        return None
 
     date_line = re.search(
         r"\bDate\s*:?\s*(?P<date>[A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
@@ -114,9 +112,9 @@ def _extract_filing_date(text: str, filing_type: str, period_end: str | None) ->
         re.IGNORECASE,
     )
     if date_line:
-        return _iso_date(date_line.group("date"))
+        return _parse_date(date_line.group("date"))
 
-    dates = [_iso_date(match.group(0)) for match in _DATE_PATTERN.finditer(text)]
+    dates = [_parse_date(match.group(0)) for match in _DATE_PATTERN.finditer(text)]
     dates = [date for date in dates if date is not None]
     if not dates:
         return None
@@ -127,8 +125,24 @@ def _extract_filing_date(text: str, filing_type: str, period_end: str | None) ->
     return dates[-1]
 
 
-def _iso_date(value: str) -> str | None:
+def _extract_explicit_filed_date(text: str) -> str | None:
+    date_value = r"(?P<date>\d{4}-\d{2}-\d{2}|[A-Z][a-z]+\s+\d{1,2},\s+\d{4})"
+    patterns = [
+        rf"\bForm\s+8-K\s+filed\s+on\s+{date_value}",
+        rf"\bfiled\s+on\s+{date_value}",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return _parse_date(match.group("date"))
+    return None
+
+
+def _parse_date(value: str) -> str | None:
+    value = value.strip()
+    if _ISO_DATE_PATTERN.fullmatch(value):
+        return value
     try:
-        return datetime.strptime(value.strip(), "%B %d, %Y").date().isoformat()
+        return datetime.strptime(value, "%B %d, %Y").date().isoformat()
     except ValueError:
         return None

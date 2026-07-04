@@ -6,13 +6,40 @@ import re
 from filingrag.models import Chunk, FilingMetadata, ParsedDocument
 
 
-_HEADING_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+(?P<title>.+?)\s*$")
-_ITEM_PATTERN = re.compile(r"\bItem\s+\d+[A-Z]?(?:\.\d+)?\.?(?:\s+[^\n.][^\n]*)?", re.IGNORECASE)
+_HEADING_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+(?P<title>.+?)\s*$", re.MULTILINE)
+_ITEM_PATTERN = re.compile(
+    r"^\s{0,3}(?:#{1,6}\s*)?(?P<title>Item\s+\d+[A-Z]?(?:\.\d+)?\.?(?:\s+[^\n]+)?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _NOTES_PATTERN = re.compile(
-    r"\bNotes\s+to\s+Condensed\s+Consolidated\s+Financial\s+Statements\b",
-    re.IGNORECASE,
+    r"^\s{0,3}(?:#{1,6}\s*)?"
+    r"(?P<title>Notes\s+to\s+Condensed\s+Consolidated\s+Financial\s+Statements)\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 _WORD_PATTERN = re.compile(r"\b[\w.-]+\b")
+_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "for",
+    "from",
+    "in",
+    "is",
+    "it",
+    "of",
+    "on",
+    "or",
+    "our",
+    "the",
+    "to",
+    "we",
+    "with",
+}
 
 
 def chunk_document(
@@ -28,11 +55,6 @@ def chunk_document(
 
     target_words = max(1, target_words)
     overlap_words = max(0, min(overlap_words, target_words - 1))
-    words = _word_spans(text)
-    if len(words) <= target_words:
-        section = _first_section_title(text)
-        return [_make_chunk(metadata, parsed, section, text, 0)]
-
     sections = _sections(text)
 
     chunks: list[Chunk] = []
@@ -42,7 +64,16 @@ def chunk_document(
             continue
 
         if len(words) <= target_words:
-            chunks.append(_make_chunk(metadata, parsed, section, section_text.strip(), 0))
+            chunks.append(
+                _make_chunk(
+                    metadata,
+                    parsed,
+                    section,
+                    section_text.strip(),
+                    0,
+                    len(chunks),
+                )
+            )
             continue
 
         offset = 0
@@ -53,19 +84,21 @@ def chunk_document(
             end_char = words[end - 1][2]
             chunk_text = section_text[start_char:end_char].strip()
             if chunk_text:
-                chunks.append(_make_chunk(metadata, parsed, section, chunk_text, offset))
+                chunks.append(
+                    _make_chunk(
+                        metadata,
+                        parsed,
+                        section,
+                        chunk_text,
+                        offset,
+                        len(chunks),
+                    )
+                )
             if end == len(words):
                 break
             offset += step
 
     return chunks
-
-
-def _first_section_title(text: str) -> str:
-    markers = _section_markers(text)
-    if markers:
-        return markers[0][1]
-    return "Document"
 
 
 def _sections(text: str) -> list[tuple[str, str]]:
@@ -78,8 +111,7 @@ def _sections(text: str) -> list[tuple[str, str]]:
     if first_start > 0:
         prefix = text[:first_start].strip()
         if prefix:
-            first_title = markers[0][1]
-            sections.append((first_title, prefix))
+            sections.append(("Document", prefix))
 
     for index, (start, title) in enumerate(markers):
         end = markers[index + 1][0] if index + 1 < len(markers) else len(text)
@@ -99,7 +131,7 @@ def _section_markers(text: str) -> list[tuple[int, str]]:
 
     for pattern in (_ITEM_PATTERN, _NOTES_PATTERN):
         for match in pattern.finditer(text):
-            title = " ".join(match.group(0).strip().split())
+            title = " ".join(match.group("title").strip().split())
             markers.append((match.start(), title))
 
     markers.sort(key=lambda marker: marker[0])
@@ -128,10 +160,14 @@ def _make_chunk(
     section: str,
     text: str,
     offset: int,
+    ordinal: int,
 ) -> Chunk:
     page_start, page_end = _estimate_page_range(parsed, text)
+    text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
     chunk_id = hashlib.sha256(
-        f"{metadata.doc_id}:{section}:{page_start}:{offset}".encode("utf-8")
+        f"{metadata.doc_id}:{section}:{page_start}:{offset}:{ordinal}:{text_hash}".encode(
+            "utf-8"
+        )
     ).hexdigest()[:16]
     return Chunk(
         chunk_id=chunk_id,
@@ -150,15 +186,24 @@ def _make_chunk(
 
 
 def _estimate_page_range(parsed: ParsedDocument, chunk_text: str) -> tuple[int, int]:
-    chunk_words = _normalized_words(chunk_text)
-    matched_pages: list[int] = []
+    exact_matches = _exact_page_matches(parsed, chunk_text)
+
+    chunk_words = _distinctive_words(chunk_text)
+    if not chunk_words:
+        if exact_matches:
+            return min(exact_matches), max(exact_matches)
+        if parsed.pages:
+            return parsed.pages[0].page_num, parsed.pages[-1].page_num
+        return 1, 1
+
+    matched_pages: set[int] = set(exact_matches)
     for page in parsed.pages:
-        page_words = _normalized_words(page.text)
+        page_words = _distinctive_words(page.text)
         if not page_words:
             continue
         overlap = chunk_words & page_words
-        if overlap:
-            matched_pages.append(page.page_num)
+        if _has_meaningful_overlap(chunk_words, overlap):
+            matched_pages.add(page.page_num)
 
     if matched_pages:
         return min(matched_pages), max(matched_pages)
@@ -167,5 +212,49 @@ def _estimate_page_range(parsed: ParsedDocument, chunk_text: str) -> tuple[int, 
     return 1, 1
 
 
-def _normalized_words(text: str) -> set[str]:
-    return {match.group(0).lower().strip(".") for match in _WORD_PATTERN.finditer(text)}
+def _exact_page_matches(parsed: ParsedDocument, chunk_text: str) -> list[int]:
+    snippets = _meaningful_snippets(chunk_text)
+    if not snippets:
+        return []
+
+    matched_pages: list[int] = []
+    for page in parsed.pages:
+        page_text = _normalize_space(page.text)
+        if any(snippet in page_text for snippet in snippets):
+            matched_pages.append(page.page_num)
+    return matched_pages
+
+
+def _meaningful_snippets(text: str) -> list[str]:
+    snippets: list[str] = []
+    for candidate in re.split(r"(?:\n+|(?<=[.!?])\s+)", text):
+        normalized = _normalize_space(candidate.strip(" ."))
+        if len(normalized) < 12:
+            continue
+        if _distinctive_words(normalized):
+            snippets.append(normalized)
+    return snippets
+
+
+def _normalize_space(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _distinctive_words(text: str) -> set[str]:
+    words: set[str] = set()
+    for match in _WORD_PATTERN.finditer(text):
+        word = match.group(0).lower().strip(".")
+        if len(word) <= 1 or word in _STOPWORDS:
+            continue
+        words.add(word)
+    return words
+
+
+def _has_meaningful_overlap(chunk_words: set[str], overlap: set[str]) -> bool:
+    if not overlap:
+        return False
+    if len(chunk_words) <= 2:
+        return bool(overlap)
+    if len(chunk_words) <= 5:
+        return len(overlap) >= 2
+    return len(overlap) >= 2 and len(overlap) / len(chunk_words) >= 0.25
