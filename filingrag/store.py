@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from filingrag.models import Chunk, FilingMetadata
 
@@ -14,7 +15,7 @@ class FilingStore:
 
     def initialize(self) -> None:
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS documents (
@@ -51,7 +52,7 @@ class FilingStore:
             )
 
     def upsert_document(self, metadata: FilingMetadata) -> None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute(
                 """
                 INSERT INTO documents (
@@ -73,7 +74,7 @@ class FilingStore:
             )
 
     def get_document(self, doc_id: str) -> FilingMetadata | None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 """
                 SELECT doc_id, source_path, company, ticker, filing_type,
@@ -88,7 +89,7 @@ class FilingStore:
         return self._row_to_document(row)
 
     def replace_chunks(self, doc_id: str, chunks: list[Chunk]) -> None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
             conn.executemany(
                 """
@@ -109,8 +110,11 @@ class FilingStore:
         for key, value in (filters or {}).items():
             if key not in allowed_filters:
                 raise ValueError(f"Unsupported chunk filter: {key}")
-            clauses.append(f"{key} = ?")
-            params.append(value)
+            if value is None:
+                clauses.append(f"{key} IS NULL")
+            else:
+                clauses.append(f"{key} = ?")
+                params.append(value)
 
         sql = (
             """
@@ -124,7 +128,7 @@ class FilingStore:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY rowid"
 
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_chunk(row) for row in rows]
 
@@ -144,7 +148,7 @@ class FilingStore:
             + placeholders
             + ")"
         )
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(sql, chunk_ids).fetchall()
 
         chunks_by_id = {row["chunk_id"]: self._row_to_chunk(row) for row in rows}
@@ -158,6 +162,18 @@ class FilingStore:
         conn = sqlite3.connect(self.sqlite_path)
         conn.row_factory = sqlite3.Row
         return conn
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     @staticmethod
     def _document_values(metadata: FilingMetadata) -> tuple[Any, ...]:
@@ -195,7 +211,7 @@ class FilingStore:
     def _row_to_document(row: sqlite3.Row) -> FilingMetadata:
         return FilingMetadata(
             doc_id=row["doc_id"],
-            source_path=row["source_path"],
+            source_path=Path(row["source_path"]),
             company=row["company"],
             ticker=row["ticker"],
             filing_type=row["filing_type"],
@@ -210,7 +226,7 @@ class FilingStore:
         return Chunk(
             chunk_id=row["chunk_id"],
             doc_id=row["doc_id"],
-            source_path=row["source_path"],
+            source_path=Path(row["source_path"]),
             filing_type=row["filing_type"],
             company=row["company"],
             ticker=row["ticker"],

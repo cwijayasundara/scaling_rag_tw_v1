@@ -9,7 +9,7 @@ def test_store_round_trips_metadata_and_chunks(tmp_path: Path):
     store.initialize()
     metadata = FilingMetadata(
         doc_id="doc1",
-        source_path="docs/sample.pdf",
+        source_path=Path("docs/sample.pdf"),
         company="NVIDIA CORPORATION",
         ticker="NVDA",
         filing_type="8-K",
@@ -21,7 +21,7 @@ def test_store_round_trips_metadata_and_chunks(tmp_path: Path):
     chunk = Chunk(
         chunk_id="chunk1",
         doc_id="doc1",
-        source_path="docs/sample.pdf",
+        source_path=Path("docs/sample.pdf"),
         filing_type="8-K",
         company="NVIDIA CORPORATION",
         ticker="NVDA",
@@ -46,7 +46,7 @@ def test_store_filters_chunks_and_fetches_ids_in_input_order(tmp_path: Path):
         Chunk(
             chunk_id="chunk1",
             doc_id="doc1",
-            source_path="docs/doc1.pdf",
+            source_path=Path("docs/doc1.pdf"),
             filing_type="10-K",
             company="NVIDIA CORPORATION",
             ticker="NVDA",
@@ -61,7 +61,7 @@ def test_store_filters_chunks_and_fetches_ids_in_input_order(tmp_path: Path):
         Chunk(
             chunk_id="chunk2",
             doc_id="doc1",
-            source_path="docs/doc1.pdf",
+            source_path=Path("docs/doc1.pdf"),
             filing_type="10-K",
             company="NVIDIA CORPORATION",
             ticker="NVDA",
@@ -76,7 +76,7 @@ def test_store_filters_chunks_and_fetches_ids_in_input_order(tmp_path: Path):
         Chunk(
             chunk_id="chunk3",
             doc_id="doc2",
-            source_path="docs/doc2.pdf",
+            source_path=Path("docs/doc2.pdf"),
             filing_type="8-K",
             company="Advanced Micro Devices, Inc.",
             ticker="AMD",
@@ -88,11 +88,28 @@ def test_store_filters_chunks_and_fetches_ids_in_input_order(tmp_path: Path):
             text="AMD update.",
             bbox_refs=("p1:1", "p2:4"),
         ),
+        Chunk(
+            chunk_id="chunk4",
+            doc_id="doc3",
+            source_path=Path("docs/doc3.pdf"),
+            filing_type="10-Q",
+            company="Unknown Company",
+            ticker=None,
+            filing_date=None,
+            period_end=None,
+            section="Overview",
+            page_start=1,
+            page_end=1,
+            text="No ticker.",
+            bbox_refs=(),
+        ),
     ]
     store.replace_chunks("doc1", chunks[:2])
-    store.replace_chunks("doc2", chunks[2:])
+    store.replace_chunks("doc2", chunks[2:3])
+    store.replace_chunks("doc3", chunks[3:])
 
     assert store.list_chunks({"ticker": "NVDA", "section": "MD&A"}) == [chunks[1]]
+    assert store.list_chunks({"ticker": None}) == [chunks[3]]
     assert store.get_chunks_by_ids(["chunk3", "missing", "chunk1"]) == [
         chunks[2],
         chunks[0],
