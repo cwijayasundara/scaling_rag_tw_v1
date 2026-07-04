@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from rich import print as rich_print
 import typer
 
+from filingrag.agent import build_agent
 from filingrag.config import Settings
 from filingrag.ingest import ingest_docs
+from filingrag.llms import model_provider_name
 
 app = typer.Typer(help="Local DeepAgents RAG prototype for SEC filing research.")
 
@@ -42,14 +46,77 @@ def ask(
         )
         return
 
-    _ = (question, model, local, headroom, no_workflow)
-    rich_print("Agent ask is implemented in Task 8.")
+    provider = model_provider_name(local=local, requested=model)
+    agent = build_agent(
+        settings,
+        provider,
+        headroom=headroom,
+        workflow=not no_workflow,
+    )
+    result = agent.invoke({"messages": [{"role": "user", "content": question}]})
+    answer = _final_content(result)
+    rich_print(answer)
+    _write_report(settings, question, answer)
 
 
 @app.command("eval")
 def eval_command() -> None:
     """Run evaluation workflows."""
     rich_print("Evals are implemented in Task 9.")
+
+
+def _final_content(result: Any) -> str:
+    if isinstance(result, str):
+        return result
+
+    if isinstance(result, dict):
+        messages = result.get("messages")
+        if isinstance(messages, list) and messages:
+            return _message_content(messages[-1])
+        for key in ("content", "answer", "output"):
+            if key in result:
+                return _content_to_text(result[key])
+
+    return _message_content(result)
+
+
+def _message_content(message: Any) -> str:
+    if isinstance(message, dict):
+        if "content" in message:
+            return _content_to_text(message["content"])
+        return _content_to_text(message)
+
+    content = getattr(message, "content", None)
+    if content is not None:
+        return _content_to_text(content)
+    return str(message)
+
+
+def _content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                text = item.get("text") or item.get("content")
+                if text:
+                    parts.append(str(text))
+            else:
+                parts.append(str(item))
+        return "\n".join(parts)
+    return str(content)
+
+
+def _write_report(settings: Settings, question: str, answer: str) -> Path:
+    settings.reports_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    report_path = settings.reports_dir / f"{timestamp}-ask.md"
+    report_path.write_text(
+        f"# FilingRAG Ask Report\n\n## Question\n\n{question}\n\n## Answer\n\n{answer}\n",
+        encoding="utf-8",
+    )
+    return report_path
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from filingrag.agent import build_agent
 import filingrag.cli as cli
 from filingrag.cli import app
 from filingrag.config import Settings
@@ -18,7 +19,7 @@ def test_cli_help_runs():
     assert "eval" in result.output
 
 
-def test_ask_without_indexes_tells_user_to_run_ingest(monkeypatch, tmp_path):
+def test_ask_without_index_explains_ingest_first(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(
@@ -29,6 +30,73 @@ def test_ask_without_indexes_tells_user_to_run_ingest(monkeypatch, tmp_path):
     assert result.exit_code == 0
     assert not Path(".rag/indexes/vectors.npy").exists()
     assert "Run: uv run python -m filingrag.cli ingest docs" in result.output
+
+
+def test_build_agent_accepts_fake_model_without_provider_calls(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_create_deep_agent(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("filingrag.agent.create_deep_agent", fake_create_deep_agent)
+
+    fake_model = object()
+    agent = build_agent(
+        Settings(workspace=tmp_path),
+        provider="fireworks",
+        workflow=False,
+        model=fake_model,
+    )
+
+    assert agent is not None
+    assert captured["model"] is fake_model
+    assert captured["middleware"] == []
+    assert captured["tools"]
+    assert captured["subagents"]
+
+
+def test_ask_with_indexes_invokes_agent_and_writes_report(monkeypatch, tmp_path):
+    class FakeAgent:
+        def invoke(self, payload):
+            captured["payload"] = payload
+            return {"messages": [{"content": "NVIDIA issued senior notes [NVIDIA 8-K p.2]."}]}
+
+    captured = {}
+
+    def fake_build_agent(settings, provider, headroom=False, workflow=True):
+        captured["settings"] = settings
+        captured["provider"] = provider
+        captured["headroom"] = headroom
+        captured["workflow"] = workflow
+        return FakeAgent()
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".rag" / "indexes").mkdir(parents=True)
+    (tmp_path / ".rag" / "indexes" / "vectors.npy").write_text(
+        "fake vectors",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "build_agent", fake_build_agent)
+
+    result = CliRunner().invoke(
+        app,
+        ["ask", "What did NVIDIA issue?", "--model", "ollama", "--no-workflow"],
+    )
+
+    assert result.exit_code == 0
+    assert captured["provider"] == "ollama"
+    assert captured["workflow"] is False
+    assert captured["payload"] == {
+        "messages": [{"role": "user", "content": "What did NVIDIA issue?"}]
+    }
+    assert "NVIDIA issued senior notes" in result.output
+
+    reports = list((tmp_path / ".rag" / "reports").glob("*-ask.md"))
+    assert len(reports) == 1
+    report = reports[0].read_text(encoding="utf-8")
+    assert "What did NVIDIA issue?" in report
+    assert "NVIDIA issued senior notes" in report
 
 
 def test_ask_help_uses_single_no_workflow_flag():
