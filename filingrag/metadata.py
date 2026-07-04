@@ -84,7 +84,7 @@ def _extract_company(text: str) -> str:
 def _extract_ticker(text: str) -> str | None:
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if re.search(r"\bTrading\s+Symbol\(s\)\b", line, re.IGNORECASE):
+        if re.search(r"\bTrading\s+Symbol\(s\)", line, re.IGNORECASE):
             for candidate_line in lines[index + 1 : index + 7]:
                 for token in re.findall(r"\b[A-Z][A-Z0-9.]{0,5}\b", candidate_line):
                     ticker = token.rstrip(".").upper()
@@ -97,7 +97,7 @@ def _extract_ticker(text: str) -> str | None:
 
 def _is_ticker_candidate(token: str) -> bool:
     return (
-        1 <= len(token) <= 5
+        2 <= len(token) <= 5
         and token not in _TICKER_HEADER_WORDS
         and bool(re.search(r"[A-Z]", token))
     )

@@ -71,6 +71,24 @@ def test_extract_metadata_ticker_ignores_cover_table_headers():
     assert metadata.ticker == "NVDA"
 
 
+def test_extract_metadata_ticker_ignores_single_letter_class_labels():
+    parsed = ParsedDocument(
+        source_path="docs/alphabet-10q.pdf",
+        markdown=(
+            "FORM 10-Q\n"
+            "Trading Symbol(s)\n"
+            "Class A Common Stock\n"
+            "GOOGL\n"
+            "The Nasdaq Global Select Market\n"
+        ),
+        pages=[ParsedPage(page_num=1, text="Trading Symbol(s) Class A GOOGL")],
+    )
+
+    metadata = extract_metadata(parsed)
+
+    assert metadata.ticker == "GOOGL"
+
+
 def test_extract_metadata_unknown_fallbacks_are_unknown_or_none():
     parsed = ParsedDocument(
         source_path="docs/unknown.pdf",
