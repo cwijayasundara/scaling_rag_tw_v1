@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import hashlib
+import re
+
+from filingrag.models import Chunk, FilingMetadata, ParsedDocument
+
+
+_HEADING_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+(?P<title>.+?)\s*$")
+_ITEM_PATTERN = re.compile(r"\bItem\s+\d+[A-Z]?(?:\.\d+)?\.?(?:\s+[^\n.][^\n]*)?", re.IGNORECASE)
+_NOTES_PATTERN = re.compile(
+    r"\bNotes\s+to\s+Condensed\s+Consolidated\s+Financial\s+Statements\b",
+    re.IGNORECASE,
+)
+_WORD_PATTERN = re.compile(r"\b[\w.-]+\b")
+
+
+def chunk_document(
+    parsed: ParsedDocument,
+    metadata: FilingMetadata,
+    *,
+    target_words: int = 900,
+    overlap_words: int = 120,
+) -> list[Chunk]:
+    text = parsed.markdown.strip()
+    if not text:
+        return []
+
+    target_words = max(1, target_words)
+    overlap_words = max(0, min(overlap_words, target_words - 1))
+    words = _word_spans(text)
+    if len(words) <= target_words:
+        section = _first_section_title(text)
+        return [_make_chunk(metadata, parsed, section, text, 0)]
+
+    sections = _sections(text)
+
+    chunks: list[Chunk] = []
+    for section, section_text in sections:
+        words = _word_spans(section_text)
+        if not words:
+            continue
+
+        if len(words) <= target_words:
+            chunks.append(_make_chunk(metadata, parsed, section, section_text.strip(), 0))
+            continue
+
+        offset = 0
+        step = target_words - overlap_words
+        while offset < len(words):
+            end = min(offset + target_words, len(words))
+            start_char = words[offset][1]
+            end_char = words[end - 1][2]
+            chunk_text = section_text[start_char:end_char].strip()
+            if chunk_text:
+                chunks.append(_make_chunk(metadata, parsed, section, chunk_text, offset))
+            if end == len(words):
+                break
+            offset += step
+
+    return chunks
+
+
+def _first_section_title(text: str) -> str:
+    markers = _section_markers(text)
+    if markers:
+        return markers[0][1]
+    return "Document"
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    markers = _section_markers(text)
+    if not markers:
+        return [("Document", text)]
+
+    sections: list[tuple[str, str]] = []
+    first_start = markers[0][0]
+    if first_start > 0:
+        prefix = text[:first_start].strip()
+        if prefix:
+            first_title = markers[0][1]
+            sections.append((first_title, prefix))
+
+    for index, (start, title) in enumerate(markers):
+        end = markers[index + 1][0] if index + 1 < len(markers) else len(text)
+        section_text = text[start:end].strip()
+        if section_text:
+            sections.append((title, section_text))
+    return sections
+
+
+def _section_markers(text: str) -> list[tuple[int, str]]:
+    markers: list[tuple[int, str]] = []
+
+    for match in _HEADING_PATTERN.finditer(text):
+        title = match.group("title").strip()
+        if not re.fullmatch(r"FORM\s+\d+-[A-Z]", title, re.IGNORECASE):
+            markers.append((match.start(), title))
+
+    for pattern in (_ITEM_PATTERN, _NOTES_PATTERN):
+        for match in pattern.finditer(text):
+            title = " ".join(match.group(0).strip().split())
+            markers.append((match.start(), title))
+
+    markers.sort(key=lambda marker: marker[0])
+    deduped: list[tuple[int, str]] = []
+    for start, title in markers:
+        if deduped and start == deduped[-1][0]:
+            deduped[-1] = (start, _prefer_section_title(deduped[-1][1], title))
+        else:
+            deduped.append((start, title))
+    return deduped
+
+
+def _prefer_section_title(left: str, right: str) -> str:
+    if right.lower().startswith("item "):
+        return right
+    return left
+
+
+def _word_spans(text: str) -> list[tuple[str, int, int]]:
+    return [(match.group(0), match.start(), match.end()) for match in _WORD_PATTERN.finditer(text)]
+
+
+def _make_chunk(
+    metadata: FilingMetadata,
+    parsed: ParsedDocument,
+    section: str,
+    text: str,
+    offset: int,
+) -> Chunk:
+    page_start, page_end = _estimate_page_range(parsed, text)
+    chunk_id = hashlib.sha256(
+        f"{metadata.doc_id}:{section}:{page_start}:{offset}".encode("utf-8")
+    ).hexdigest()[:16]
+    return Chunk(
+        chunk_id=chunk_id,
+        doc_id=metadata.doc_id,
+        source_path=metadata.source_path,
+        filing_type=metadata.filing_type,
+        company=metadata.company,
+        ticker=metadata.ticker,
+        filing_date=metadata.filing_date,
+        period_end=metadata.period_end,
+        section=section,
+        page_start=page_start,
+        page_end=page_end,
+        text=text,
+    )
+
+
+def _estimate_page_range(parsed: ParsedDocument, chunk_text: str) -> tuple[int, int]:
+    chunk_words = _normalized_words(chunk_text)
+    matched_pages: list[int] = []
+    for page in parsed.pages:
+        page_words = _normalized_words(page.text)
+        if not page_words:
+            continue
+        overlap = chunk_words & page_words
+        if overlap:
+            matched_pages.append(page.page_num)
+
+    if matched_pages:
+        return min(matched_pages), max(matched_pages)
+    if parsed.pages:
+        return parsed.pages[0].page_num, parsed.pages[-1].page_num
+    return 1, 1
+
+
+def _normalized_words(text: str) -> set[str]:
+    return {match.group(0).lower().strip(".") for match in _WORD_PATTERN.finditer(text)}

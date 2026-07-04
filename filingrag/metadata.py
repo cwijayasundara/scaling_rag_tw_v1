@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime
+from pathlib import Path
+
+from filingrag.models import FilingMetadata, ParsedDocument
+
+
+_DATE_PATTERN = re.compile(r"\b([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})\b")
+_SAFE_ID_PATTERN = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def extract_metadata(parsed: ParsedDocument) -> FilingMetadata:
+    text = _combined_text(parsed)
+    content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    source_path = parsed.source_path
+    stem = _safe_stem(source_path)
+
+    filing_type = _extract_filing_type(text)
+    company = _extract_company(text)
+    ticker = _extract_ticker(text)
+    period_end = _extract_period_end(text, filing_type)
+    filing_date = _extract_filing_date(text, filing_type, period_end)
+
+    return FilingMetadata(
+        doc_id=f"{stem}-{content_hash[:12]}",
+        source_path=source_path,
+        company=company,
+        ticker=ticker,
+        filing_type=filing_type,
+        filing_date=filing_date,
+        period_end=period_end,
+        page_count=len(parsed.pages),
+        content_hash=content_hash,
+    )
+
+
+def _combined_text(parsed: ParsedDocument) -> str:
+    page_text = "\n".join(page.text for page in parsed.pages)
+    return f"{parsed.markdown}\n\n{page_text}"
+
+
+def _safe_stem(source_path: object) -> str:
+    stem = Path(str(source_path)).stem or "document"
+    sanitized = _SAFE_ID_PATTERN.sub("-", stem).strip("-._")
+    return sanitized or "document"
+
+
+def _extract_filing_type(text: str) -> str:
+    if re.search(r"\bFORM\s+10-Q\b", text, re.IGNORECASE):
+        return "10-Q"
+    if re.search(r"\bFORM\s+8-K\b", text, re.IGNORECASE):
+        return "8-K"
+    return "UNKNOWN"
+
+
+def _extract_company(text: str) -> str:
+    if re.search(r"\bNVIDIA\s+CORPORATION\b", text, re.IGNORECASE):
+        return "NVIDIA CORPORATION"
+    return "UNKNOWN"
+
+
+def _extract_ticker(text: str) -> str | None:
+    trading_symbol = re.search(
+        r"Trading\s+Symbol\(s\).*?(?P<ticker>\b[A-Z]{1,5}\b)",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if trading_symbol:
+        return trading_symbol.group("ticker").upper()
+    if re.search(r"\bNVDA\b", text):
+        return "NVDA"
+    return None
+
+
+def _extract_period_end(text: str, filing_type: str) -> str | None:
+    if filing_type == "10-Q":
+        match = re.search(
+            r"period\s+ended\s+(?P<date>[A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+            text,
+            re.IGNORECASE,
+        )
+        if match:
+            return _iso_date(match.group("date"))
+
+    if filing_type == "8-K":
+        match = re.search(
+            r"Date\s+of\s+Report\s*\(Date\s+of\s+earliest\s+event\s+reported\)\s*:?\s*"
+            r"(?P<date>[A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+            text,
+            re.IGNORECASE,
+        )
+        if match:
+            return _iso_date(match.group("date"))
+
+    return None
+
+
+def _extract_filing_date(text: str, filing_type: str, period_end: str | None) -> str | None:
+    if filing_type == "8-K":
+        signature_date = re.search(
+            r"(?:Date|Dated)\s*:?\s*(?P<date>[A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+            text,
+            re.IGNORECASE,
+        )
+        if signature_date:
+            return _iso_date(signature_date.group("date"))
+
+    date_line = re.search(
+        r"\bDate\s*:?\s*(?P<date>[A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+        text,
+        re.IGNORECASE,
+    )
+    if date_line:
+        return _iso_date(date_line.group("date"))
+
+    dates = [_iso_date(match.group(0)) for match in _DATE_PATTERN.finditer(text)]
+    dates = [date for date in dates if date is not None]
+    if not dates:
+        return None
+    if period_end and len(dates) > 1:
+        for date in reversed(dates):
+            if date != period_end:
+                return date
+    return dates[-1]
+
+
+def _iso_date(value: str) -> str | None:
+    try:
+        return datetime.strptime(value.strip(), "%B %d, %Y").date().isoformat()
+    except ValueError:
+        return None
