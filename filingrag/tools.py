@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable
@@ -12,16 +13,18 @@ from filingrag.store import FilingStore
 
 WHITESPACE_RE = re.compile(r"\s+")
 MAX_EXCERPT_CHARS = 500
+SEARCH_CACHE_SIZE = 256
 
 
 def build_retrieval_tools(settings: Any) -> list[Any]:
     store = FilingStore(settings.sqlite_path)
+    store.initialize()
     indexes = LocalIndexes(settings.indexes_dir)
     retriever = HybridRetriever(indexes)
 
-    def search_filings(query: str, filters_json: str = "{}", top_k: int = 8) -> str:
+    @functools.lru_cache(maxsize=SEARCH_CACHE_SIZE)
+    def cached_search(query: str, filters_json: str, top_k: int) -> str:
         filters = _parse_filters(filters_json)
-        store.initialize()
         hits = retriever.search(query=query, filters=filters, top_k=top_k)
         payload = {
             "hits": [
@@ -42,6 +45,9 @@ def build_retrieval_tools(settings: Any) -> list[Any]:
             ]
         }
         return json.dumps(payload, separators=(",", ":"))
+
+    def search_filings(query: str, filters_json: str = "{}", top_k: int = 8) -> str:
+        return cached_search(query, filters_json, top_k)
 
     tools = [_as_tool(search_filings)]
     if getattr(settings, "headroom_enabled", False):

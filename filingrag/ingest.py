@@ -57,8 +57,9 @@ def ingest_docs(
             document_count += 1
             chunk_count += len(chunks)
 
+        previous_indexes = _load_previous_indexes(settings, index_factory)
         local_indexes = index_factory(tmp_indexes_dir)
-        local_indexes.build(store.list_chunks())
+        local_indexes.build(store.list_chunks(), previous=previous_indexes)
         _replace_final_dirs(
             staged_dirs={
                 settings.parsed_dir: tmp_parsed_dir,
@@ -70,6 +71,19 @@ def ingest_docs(
     finally:
         for tmp_dir in tmp_dirs:
             _remove_dir(tmp_dir)
+
+
+def _load_previous_indexes(
+    settings: Settings, index_factory: Callable[[Path], LocalIndexes]
+) -> LocalIndexes | None:
+    previous = index_factory(settings.indexes_dir)
+    if not (previous.vectors_path.exists() and previous.chunks_path.exists()):
+        return None
+    try:
+        previous.load()
+    except (OSError, ValueError):
+        return None
+    return previous
 
 
 def _write_parsed_artifacts(parsed_dir: Path, doc_id: str, parsed: ParsedDocument) -> None:

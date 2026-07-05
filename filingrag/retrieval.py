@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
 
 import numpy as np
 
-from filingrag.indexing import LocalIndexes, tokenize
+from filingrag.indexing import FILTER_FIELDS, LocalIndexes, tokenize
 from filingrag.models import Chunk, RetrievalHit
 
-FILTER_FIELDS = {"doc_id", "filing_type", "ticker", "company", "section"}
+FILTER_FIELDS = set(FILTER_FIELDS)
 
 
 class HybridRetriever:
@@ -35,6 +34,7 @@ class HybridRetriever:
             return []
 
         query_tokens = tokenize(query)
+        query_token_set = set(query_tokens)
         dense_scores = self._dense_scores(query, filtered_indices)
         lexical_scores = self._bm25_scores(query_tokens, filtered_indices)
         dense_norm = self._normalize(dense_scores)
@@ -43,7 +43,9 @@ class HybridRetriever:
         hits: list[RetrievalHit] = []
         for position, index in enumerate(filtered_indices):
             chunk = self.indexes.chunks[index]
-            boost = self._boost(query, query_tokens, chunk)
+            boost = self._boost(
+                query, query_token_set, chunk, self.indexes.token_sets[index]
+            )
             hybrid_score = (
                 dense_weight * dense_norm[position]
                 + (1.0 - dense_weight) * lexical_norm[position]
@@ -82,11 +84,17 @@ class HybridRetriever:
         if unsupported:
             raise ValueError(f"Unsupported retrieval filter: {sorted(unsupported)[0]}")
 
-        indices: list[int] = []
-        for index, chunk in enumerate(self.indexes.chunks):
-            if all(getattr(chunk, key) == value for key, value in filters.items()):
-                indices.append(index)
-        return indices
+        if not filters:
+            return list(range(len(self.indexes.chunks)))
+
+        matched: set[int] | None = None
+        for key, value in filters.items():
+            field_index = self.indexes.filter_index.get(key, {})
+            candidates = field_index.get(value, frozenset())
+            matched = set(candidates) if matched is None else (matched & candidates)
+            if not matched:
+                return []
+        return sorted(matched)
 
     def _dense_scores(self, query: str, indices: list[int]) -> list[float]:
         vectors = self.indexes.vectors
@@ -102,22 +110,40 @@ class HybridRetriever:
         if not query_tokens:
             return [0.0 for _ in indices]
 
-        corpus = [self.indexes.bm25_tokens[index] for index in indices]
-        doc_count = len(corpus)
-        avgdl = sum(len(tokens) for tokens in corpus) / doc_count if doc_count else 0.0
-        doc_freqs = Counter(token for token in set(query_tokens) for doc in corpus if token in doc)
+        doc_count = len(indices)
+        if doc_count == 0:
+            return []
+
+        doc_lengths = self.indexes.doc_lengths
+        total_len = sum(doc_lengths[index] for index in indices)
+        avgdl = total_len / doc_count if doc_count else 0.0
+
+        full_corpus = doc_count == len(self.indexes.chunks)
+        index_set = None if full_corpus else set(indices)
+
+        doc_freqs: dict[str, int] = {}
+        for token in set(query_tokens):
+            postings = self.indexes.inverted_index.get(token)
+            if not postings:
+                doc_freqs[token] = 0
+            elif full_corpus:
+                doc_freqs[token] = len(postings)
+            else:
+                doc_freqs[token] = len(postings & index_set)
+
         k1 = 1.5
         b = 0.75
         scores: list[float] = []
-        for doc in corpus:
-            term_counts = Counter(doc)
-            doc_len = len(doc)
+        for index in indices:
+            term_counts = self.indexes.term_freqs[index]
+            doc_len = doc_lengths[index]
             score = 0.0
             for token in query_tokens:
-                frequency = term_counts[token]
+                frequency = term_counts.get(token, 0)
                 if frequency == 0:
                     continue
-                idf = math.log(1.0 + (doc_count - doc_freqs[token] + 0.5) / (doc_freqs[token] + 0.5))
+                df = doc_freqs[token]
+                idf = math.log(1.0 + (doc_count - df + 0.5) / (df + 0.5))
                 denominator = frequency + k1 * (1.0 - b + b * (doc_len / avgdl if avgdl else 0.0))
                 score += idf * (frequency * (k1 + 1.0)) / denominator
             scores.append(score)
@@ -137,17 +163,18 @@ class HybridRetriever:
         return [(score - min_score) / span for score in scores]
 
     @staticmethod
-    def _boost(query: str, query_tokens: list[str], chunk: Chunk) -> float:
+    def _boost(
+        query: str, query_token_set: set[str], chunk: Chunk, chunk_token_set: frozenset[str]
+    ) -> float:
         boost = 0.0
-        chunk_tokens = set(tokenize(chunk.text))
-        if query_tokens:
-            boost += 0.05 * (len(set(query_tokens) & chunk_tokens) / len(set(query_tokens)))
+        if query_token_set:
+            boost += 0.05 * (len(query_token_set & chunk_token_set) / len(query_token_set))
 
         query_lower = query.lower()
         if chunk.ticker and chunk.ticker.lower() in query_lower:
             boost += 0.05
         company_tokens = set(tokenize(chunk.company))
-        if company_tokens and company_tokens & set(query_tokens):
+        if company_tokens and company_tokens & query_token_set:
             boost += 0.05
         return min(boost, 0.15)
 

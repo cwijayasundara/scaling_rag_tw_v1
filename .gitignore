@@ -1,0 +1,17 @@
+# Environment / secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Virtualenv
+.venv/
+
+# Local RAG runtime state (regenerated via `filingrag ingest`)
+.rag/
+
+# deepagents runtime artifacts
+conversation_history/
+large_tool_results/

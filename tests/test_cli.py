@@ -58,8 +58,9 @@ def test_build_agent_accepts_fake_model_without_provider_calls(monkeypatch, tmp_
 
 def test_ask_with_indexes_invokes_agent_and_writes_report(monkeypatch, tmp_path):
     class FakeAgent:
-        def invoke(self, payload):
+        def invoke(self, payload, config=None):
             captured["payload"] = payload
+            captured["config"] = config
             return {"messages": [{"content": "NVIDIA issued senior notes [NVIDIA 8-K p.2]."}]}
 
     captured = {}
@@ -195,6 +196,14 @@ class FakeIndexes:
     def __init__(self, index_dir):
         self.index_dir = Path(index_dir)
 
-    def build(self, chunks):
+    @property
+    def vectors_path(self):
+        return self.index_dir / "vectors.npy"
+
+    @property
+    def chunks_path(self):
+        return self.index_dir / "chunks.json"
+
+    def build(self, chunks, *, previous=None):
         self.index_dir.mkdir(parents=True, exist_ok=True)
         (self.index_dir / "vectors.npy").write_text("fake vectors", encoding="utf-8")

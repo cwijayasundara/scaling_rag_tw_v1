@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from rich import print as rich_print
 import typer
 
@@ -11,6 +13,9 @@ from filingrag.agent import build_agent
 from filingrag.config import Settings
 from filingrag.ingest import ingest_docs
 from filingrag.llms import model_provider_name
+from filingrag.telemetry import AskLoggingHandler
+
+load_dotenv()
 
 app = typer.Typer(help="Local DeepAgents RAG prototype for SEC filing research.")
 
@@ -53,7 +58,21 @@ def ask(
         headroom=headroom,
         workflow=not no_workflow,
     )
-    result = agent.invoke({"messages": [{"role": "user", "content": question}]})
+    handler = AskLoggingHandler()
+    start = time.perf_counter()
+    try:
+        result = agent.invoke(
+            {"messages": [{"role": "user", "content": question}]},
+            config={"callbacks": [handler]},
+        )
+    except Exception as exc:  # noqa: BLE001 - surface as a clean CLI error, not a raw traceback
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        rich_print(
+            f"[ask] failed after {elapsed_ms:.1f}ms: {type(exc).__name__}: {exc}"
+        )
+        raise typer.Exit(code=1) from exc
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    print(f"[ask] total: {elapsed_ms:.1f}ms")
     answer = _final_content(result)
     rich_print(answer)
     _write_report(settings, question, answer)

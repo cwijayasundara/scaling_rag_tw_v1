@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 
 from filingrag.models import Chunk, FilingMetadata, ParsedDocument
 
@@ -42,6 +43,13 @@ _STOPWORDS = {
 }
 
 
+@dataclass(frozen=True)
+class _PageIndex:
+    page_num: int
+    normalized_text: str
+    distinctive_words: frozenset[str]
+
+
 def chunk_document(
     parsed: ParsedDocument,
     metadata: FilingMetadata,
@@ -56,6 +64,7 @@ def chunk_document(
     target_words = max(1, target_words)
     overlap_words = max(0, min(overlap_words, target_words - 1))
     sections = _sections(text)
+    page_index = _build_page_index(parsed)
 
     chunks: list[Chunk] = []
     for section, section_text in sections:
@@ -67,7 +76,7 @@ def chunk_document(
             chunks.append(
                 _make_chunk(
                     metadata,
-                    parsed,
+                    page_index,
                     section,
                     section_text.strip(),
                     0,
@@ -87,7 +96,7 @@ def chunk_document(
                 chunks.append(
                     _make_chunk(
                         metadata,
-                        parsed,
+                        page_index,
                         section,
                         chunk_text,
                         offset,
@@ -99,6 +108,17 @@ def chunk_document(
             offset += step
 
     return chunks
+
+
+def _build_page_index(parsed: ParsedDocument) -> list[_PageIndex]:
+    return [
+        _PageIndex(
+            page_num=page.page_num,
+            normalized_text=_normalize_space(page.text),
+            distinctive_words=frozenset(_distinctive_words(page.text)),
+        )
+        for page in parsed.pages
+    ]
 
 
 def _sections(text: str) -> list[tuple[str, str]]:
@@ -156,13 +176,13 @@ def _word_spans(text: str) -> list[tuple[str, int, int]]:
 
 def _make_chunk(
     metadata: FilingMetadata,
-    parsed: ParsedDocument,
+    page_index: list[_PageIndex],
     section: str,
     text: str,
     offset: int,
     ordinal: int,
 ) -> Chunk:
-    page_start, page_end = _estimate_page_range(parsed, text)
+    page_start, page_end = _estimate_page_range(page_index, text)
     text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
     chunk_id = hashlib.sha256(
         f"{metadata.doc_id}:{section}:{page_start}:{offset}:{ordinal}:{text_hash}".encode(
@@ -185,42 +205,40 @@ def _make_chunk(
     )
 
 
-def _estimate_page_range(parsed: ParsedDocument, chunk_text: str) -> tuple[int, int]:
-    exact_matches = _exact_page_matches(parsed, chunk_text)
+def _estimate_page_range(page_index: list[_PageIndex], chunk_text: str) -> tuple[int, int]:
+    exact_matches = _exact_page_matches(page_index, chunk_text)
     if exact_matches:
         return min(exact_matches), max(exact_matches)
 
     chunk_words = _distinctive_words(chunk_text)
     if not chunk_words:
-        if parsed.pages:
-            return parsed.pages[0].page_num, parsed.pages[-1].page_num
+        if page_index:
+            return page_index[0].page_num, page_index[-1].page_num
         return 1, 1
 
     matched_pages: set[int] = set()
-    for page in parsed.pages:
-        page_words = _distinctive_words(page.text)
-        if not page_words:
+    for page in page_index:
+        if not page.distinctive_words:
             continue
-        overlap = chunk_words & page_words
+        overlap = chunk_words & page.distinctive_words
         if _has_meaningful_overlap(chunk_words, overlap):
             matched_pages.add(page.page_num)
 
     if matched_pages:
         return min(matched_pages), max(matched_pages)
-    if parsed.pages:
-        return parsed.pages[0].page_num, parsed.pages[-1].page_num
+    if page_index:
+        return page_index[0].page_num, page_index[-1].page_num
     return 1, 1
 
 
-def _exact_page_matches(parsed: ParsedDocument, chunk_text: str) -> list[int]:
+def _exact_page_matches(page_index: list[_PageIndex], chunk_text: str) -> list[int]:
     snippets = _meaningful_snippets(chunk_text)
     if not snippets:
         return []
 
     matched_pages: list[int] = []
-    for page in parsed.pages:
-        page_text = _normalize_space(page.text)
-        if any(snippet in page_text for snippet in snippets):
+    for page in page_index:
+        if any(snippet in page.normalized_text for snippet in snippets):
             matched_pages.append(page.page_num)
     return matched_pages
 
